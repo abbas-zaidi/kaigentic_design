@@ -29,31 +29,33 @@ flowchart LR
 |---|---|
 | **Dx app and API** | Canvas, typed step catalog, release approval, task inbox, and callback ingress. Authorizes starts and task actions against workspace roles. The canvas uses React Flow. Kaigentic builds graph semantics, configuration forms, and validation. [React Flow](https://reactflow.dev/learn) |
 | **Temporal and Dx worker** | One Temporal Workflow per case. A deterministic interpreter advances over a published graph. Temporal owns the execution position, timers, and accepted messages. Activities handle I/O, including rules evidence, connector calls, and model inference. Kaigentic builds the interpreter, step handlers, and adapters. [Temporal durable execution](https://docs.temporal.io/durable-execution) |
-| **PostgreSQL and object storage** | PostgreSQL owns published release definitions, human task records, the delivery outbox, and the audit index. Object storage owns encrypted documents, versioned evidence, and retained audit objects. Workflow histories carry opaque evidence references and routing facts. |
+| **PostgreSQL and object storage** | PostgreSQL owns releases, case intake, tasks and event receipts, the delivery outbox, payment attempts, and the audit index. Object storage owns encrypted documents and retained evidence and decision records. Workflow histories carry opaque references and minimal routing facts. |
 | **Local dependencies** | Use approved identity, secrets, keys, object storage, model inference, and telemetry services. The model adapter accepts explicit evidence and returns a schema-checked draft with evidence references. The agent has no direct write access to bank systems. |
+
+**Sizing and trade-offs.** Assume 10 cloud banks, 10,000 starts per day, and 100,000 open cases. Load-test bursts of starts, callbacks, and timer wake-ups. Scale API and worker replicas independently, with tenant quotas and capped connector and model concurrency. A dedicated deployment provides a separate failure and trust boundary at higher operating cost. Temporal provides timers and replay. Typed branches, bounded rework, and one agent constrain authoring and simplify validation. Add retrieval when explicit evidence selection becomes insufficient. Defer a broker, MCP, and a fleet controller until a concrete need emerges.
 
 ### Run lifecycle and failures
 
-A publish creates an immutable version of the graph with its rules, prompt, model revision, and connector contract versions. At start, resolve the workspace's active release and enqueue a start command in the same transaction as case creation. Deliver it with a stable Workflow ID. Fetch the release through an Activity so replay uses the recorded graph. Permit typed branches and bounded rework so the canvas stays predictable and histories stay small.
+A publish creates an immutable graph with its rules, prompt, model revision, and connector contracts. In one transaction, pin the active release, create the case under a unique workspace-scoped intake key, and enqueue its start. Dispatch with a stable Workflow ID, Use Existing for open runs, and Reject Duplicate for closed runs within Temporal retention. Keep the intake key and start status in PostgreSQL beyond that window. The first Activity records the start. Route unresolved start commands to reconciliation before the retention window expires. Fetch the pinned graph through an Activity so replay uses the recorded result. [Temporal Workflow IDs](https://docs.temporal.io/workflow-execution/workflowid-runid)
 
-For approvals and external checks, create a durable task or request with a correlation ID and wait on a Temporal message or timer. The API checks the actor or callback credential against the tenant, workspace, and pending task or request. It records the action and outbox entry together. A dispatcher in the Dx app retries delivery with the same event ID. The workflow accepts an event only for its current wait and applies it once. A workflow Activity publishes the disposition to the inbox. The UI distinguishes received actions from applied actions. [Temporal message passing](https://docs.temporal.io/encyclopedia/workflow-message-passing)
+Register a task or provider request under a unique wait ID before exposing it or calling the provider. The API authorizes the actor or callback against that record and commits a receipt and outbox entry together. The dispatcher sends a Temporal Signal with the same event ID on every retry. Duplicate submissions return the original receipt. The workflow applies one valid event per wait and records the outcome through an Activity. Inbox receipts move from received to applied, superseded, or expired. Closing a wait and accepting new receipts lock the same PostgreSQL row. Late submissions get the closed wait's disposition, and the dispatcher resolves pending receipts against the recorded disposition if the workflow has closed. [Temporal message passing](https://docs.temporal.io/encyclopedia/workflow-message-passing)
 
-Give each Activity a timeout and a bounded retry policy. Use a stable operation key per logical side effect and reuse it after timeout. A worker crash can cause an Activity to run again. If the partner lacks idempotency and its result is unknown, stop and reconcile. Age a waiting task with timers and escalation. Reserve failure alerts for breached deadlines, retry exhaustion, or a blocked platform. [Temporal Activity definitions](https://docs.temporal.io/activity-definition)
+Use Temporal timers for reminders and deadlines. Give each Activity a timeout and set retries per operation. Retry safe reads and idempotent writes under the same operation key. For disbursement, persist the operation reference before sending it to core banking and allow one submit per authorization. Retry status lookups separately. A timeout or crash after authorization sends the case to reconciliation. [Temporal Activity definitions](https://docs.temporal.io/activity-definition)
 
 ### Deployment, isolation, and evidence
 
 | | Kaigentic cloud | Bank installation |
 |---|---|---|
-| **Runtime** | Shared regional Kubernetes deployment, scoped credentials and a Temporal namespace per bank, shared app database with row-level security. | Dedicated installation on bank Kubernetes, with self-hosted Temporal and bank-approved equivalents for storage, identity, secrets, inference, and monitoring. |
-| **Workspace** | Bank SSO groups map to workspace roles. The server derives scope from authenticated membership. Runtime DB roles own no tables and cannot bypass tenant and workspace row policies. Scope storage grants similarly and rate-limit by tenant. Apply the same checks to inboxes, APIs, and audit exports. [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) | The same workspace controls separate branches, teams, or products inside the bank. For an air gap, install from a local registry and use local inference and connectors, with egress denied by default. Cloud support and telemetry are optional external processes. |
+| **Runtime** | Shared regional Kubernetes and application PostgreSQL. Use Temporal Cloud with a namespace and scoped service credentials per bank. Confirm the approved data region during onboarding. [Temporal Cloud regions](https://docs.temporal.io/evaluate/cloud/regions) | Dedicated installation on bank Kubernetes, with self-hosted Temporal and bank-approved storage, identity, secrets, inference, and monitoring. |
+| **Workspace** | SSO groups map to workspace roles. Enforce tenant and workspace scope on reads and writes with application authorization and PostgreSQL row-level security. Runtime roles own no tables and have no bypass privilege. [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) | Apply the same workspace controls to branches, teams, or products. Air-gapped sites use a local registry, model, connectors, and telemetry, with egress denied by default. |
 
-**Decision evidence.** Before a decision can unlock the next step, idempotently write a record to retention-locked object storage and update its searchable index. Capture case and step, decision and reason, actor, timestamp, release and policy versions, model and prompt versions where used, and references and digests for the actual inputs and outputs. Record the draft the reviewer saw. A retry verifies the existing record by ID and repairs a missing index entry. Keep the audit writer separate from retention administration. Allow scoped export and legal holds. Use seven years as a sizing assumption and configure retention with each bank. Temporal history serves execution recovery. [Object Lock reference](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html)
+**Scope across background work.** The dispatcher loads scope from the committed outbox row. Workers verify the namespace and case binding against the stored case. Both set tenant and workspace scope per database transaction and use scoped evidence access and connector credentials. Limit raw Temporal histories to authorized platform operators. Bank auditors use workspace-scoped Dx exports with logged access.
 
-**Sizing and trade-offs.** Assume 10 cloud banks, 10,000 starts per day in total, and up to 100,000 open cases. Validate peak starts and wake-ups, evidence volume, and model throughput in a pilot. Scale API and worker replicas independently and cap connector and model concurrency. Scope connector credentials to tenant and environment. A dedicated deployment costs more to operate and is available when a bank requires a separate failure or trust boundary. Temporal saves the team from building durable timers and replay. A typed graph and one agent limit authoring flexibility and keep release validation and support tractable. Add retrieval if explicit evidence selection becomes insufficient. Defer a message broker, MCP, and a fleet control plane until a concrete integration or operating need emerges.
+**Decision evidence.** Before a decision advances the case, conditionally create its retention-locked record under a stable decision ID and update the searchable index. Capture the case, step, actor, time, outcome, reason, and applicable release, policy, model, and prompt versions. Record exact object version IDs and digests for the evidence used, including the valuation, rules result, draft the reviewer saw, and final decision. Apply the decision's retention and legal holds to the referenced versions. A retry verifies the record and repairs its index entry. Rebuild the index from locked decision records and verify their references. Separate audit writing from retention administration. Size for seven years and configure retention with each bank. [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html)
 
 ## 2. The home loan on Dx
 
-Assume Indian retail home lending. The bank owns the lending policy, acceptable evidence, approval thresholds, and final decision. Bank designers assemble steps from the catalog, configure field mappings and roles, and ask their integration team to implement site-specific adapters. Kaigentic maintains the editor, runtime, generic connector contract, human task patterns, and reusable integrations.
+Assume Indian retail home lending. The bank owns the lending policy, evidence criteria, approval thresholds, and final decision. A loan designer maps valuation fields and sets a deadline and exception queue on the canvas. A bank integration engineer implements an adapter when the valuer uses a new API. Kaigentic owns the connector contract and reusable wait, reminder, and result intake, so the bank can change loan routing without rebuilding the adapter.
 
 | Stage | Dx provides | Bank configures or integrates |
 |---|---|---|
@@ -69,39 +71,44 @@ Assume Indian retail home lending. The bank owns the lending policy, acceptable 
 
 ```mermaid
 sequenceDiagram
-    participant D as Dx API
-    participant T as Temporal workflow
+    participant H as Underwriter
+    participant D as Dx API and inbox
+    participant T as Temporal
+    participant W as Dx worker
     participant V as Valuer
-    participant H as Underwriters
     participant C as Core banking
-    D->>T: Start with approved release
-    T->>V: Request valuation via Activity
-    Note over T,V: Durable wait with reminder timer
+    T->>W: Run valuation Activity
+    W->>V: Request valuation
+    Note over T,V: Wait with reminder timer
     V->>D: Return authenticated result
-    D->>T: Deliver result event
-    T->>H: Present rules, evidence, and AI draft
-    H->>D: Approve with recorded reason
-    D->>T: Deliver decision
-    Note over T,H: Senior approval if required
-    T->>C: Disburse after acceptance and legal checks
+    D->>T: Signal valuation result
+    T->>W: Evaluate rules, draft, and create review task
+    H->>D: Open review task
+    D-->>H: Show rules, evidence, and draft
+    H->>D: Approve with reason
+    D->>T: Signal decision
+    Note over D,T: Record approval and obtain senior sign-off if required
+    T->>W: Run payment Activity after acceptance and legal sign-off
+    W->>W: Authorize attempt against current policy in PostgreSQL
+    W->>C: Submit disbursement
 ```
 
-Missing documents open a resubmission task with a deadline. A low valuation branches into a revised offer or a recorded decline under bank policy. A new policy applies to new cases by default. If it applies to open cases, an authorized owner pauses affected cases and sends them for reassessment before an offer or payment. The previous policy and decisions stay available in the audit record. For a payment timeout, keep the case pending until a status lookup or authorized reconciliation confirms the outcome.
+Missing documents open a resubmission task with a deadline. A valuation below the purchase price can lead to a smaller offer or a recorded decline. The SDLC below shows what happens when policy changes after the borrower accepts.
 
 ## 3. Deep dives
 
 ### No-code SDLC
 
 1. **Build.** A bank maker edits a draft in a development workspace. Dx checks step types, input mappings, every branch's destination, bounded rework, and role assignments. Show a graph and configuration diff against the live release.
-2. **Test.** Run the same interpreter in a sandbox with synthetic applications, fake providers, and test-only credentials. Require branch scenarios for missing documents, a low valuation, senior approval, duplicated callbacks, and a payment timeout. Require the assessment to cite supplied evidence and flag missing facts. Production writes are unavailable from the sandbox.
+2. **Test.** Run the production interpreter with synthetic applications, fake providers, and test-only credentials. Cover missing documents, low valuation, senior approval, duplicate and late callbacks, and a worker crash around payment submission. Test both orderings of policy activation and payment authorization. Try approving a valid case from the wrong workspace. Check that the assessment cites supplied evidence and flags missing facts.
 3. **Approve and promote.** A different user in the approver role signs off on the exact tested release and policy digests. Promote that immutable artifact and bind environment-specific credentials separately. Audit the author, approver, evidence of tests, and activation. A rollback changes the active release for future starts.
-4. **Handle active cases.** Each case keeps the release it started with. For a mandatory policy change, record the effective rule and affected scope, pause affected cases, and invalidate stale approvals. Check the policy gate again when reserving a disbursement and serialize that reservation against policy activation in PostgreSQL. Reconcile any already reserved or submitted operation with an uncertain outcome. Resume after the required reassessment under an explicitly authorized policy version.
+4. **Handle active cases.** Cases keep their workflow release. A new policy applies to new cases by default. For a mandatory change, a bank policy owner records the effective version and affected scope. Gate offer issuance and payment on the applicable policy and matching approvals. Suppose a borrower accepted under v1 and v2 takes effect before payment. In PostgreSQL, policy activation and the worker's transition from reserved to sending lock the same policy scope row. If v2 wins, cancel the reservation, rerun the rules and required approvals under v2, and get fresh acceptance if the offer changes. Keep both sets of evidence and decisions. If sending wins, that authorization covers one attempt, which can reach core banking after activation. Bank payment operations reconcile any unknown outcome by operation reference. A fresh policy check and confirmation that the prior attempt cannot settle are required before another submission.
 
 ### Running many installations
 
-Use one versioned Helm chart and the same image digests across deployment types. Keep installation differences in a validated values schema and document the supported Kubernetes and dependency matrix. Kaigentic publishes a manifest with digests, dependency images, compatibility notes, and migration instructions. Sign the manifest with a release key. For offline sites, import the bundle by the bank's approved process, verify the manifest signature with a locally trusted key, verify all file and image digests, then load images into the local registry. Ship a tested preflight that checks storage retention, identity, local model access, and connector reachability without Internet access. [Helm OCI registries](https://helm.sh/docs/v3/topics/registries/) · [Cosign verification](https://docs.sigstore.dev/cosign/verifying/verify/)
+Use one versioned Helm chart and the same image digests across deployment types, with validated site configuration. Publish a signed manifest with dependencies, digests, supported versions, and migration steps. At offline sites, verify signatures with a locally trusted key and verify digests before importing images. Run an offline preflight for retention, identity, inference, and connector reachability. [Helm OCI registries](https://helm.sh/docs/v3/topics/registries/) · [Cosign verification](https://docs.sigstore.dev/cosign/verifying/verify/)
 
-Stage releases through internal testing, a cloud canary, and bank staging before production. Replay representative histories and exercise a loan waiting on a valuer during the upgrade. Route existing executions to compatible workers until they drain or pass an explicit compatibility check. Use additive database migrations across the supported rollback window. A failed smoke test pauses the rollout. Roll back images when the schema and histories are compatible, and use a tested recovery plan for incompatible data changes. Reconcile pending external writes before reopening them after a restore. One release train and a recorded version inventory support cloud and offline sites without a fleet controller. [Temporal worker deployment](https://docs.temporal.io/best-practices/worker)
+Use Temporal Worker Versioning to pin cases to a worker build. Assume the TypeScript SDK. Worker Versioning requires SDK 1.12 or newer and self-hosted Server 1.29.1 or newer. List the exact tested versions and image digests per release. Replay histories and exercise a loan waiting on a valuer before a cloud canary or bank rollout. Keep prior workers until their cases drain. Use additive database migrations across the rollback window. Pause on smoke-test failure and roll back new starts to the prior build while keeping compatible workers available for existing cases. Use the tested recovery plan for incompatible data changes. [Temporal Worker Versioning](https://docs.temporal.io/production-deployment/worker-deployments/worker-versioning)
 
 ## 4. How we run it
 
@@ -113,8 +120,8 @@ Rotate a weekly primary and secondary. Pair newer responders with a senior. Duri
 
 | Owner | Day-to-day responsibility |
 |---|---|
-| **Bank workflow and operations teams** | First line for loan exceptions, workflow settings, role mappings, approvals, and policy. Bank site operators handle local identity, cluster, infrastructure, data access, and connector credentials. They run local upgrades in their approved windows. |
-| **Kaigentic** | Operates the cloud and owns Dx defects, urgent cloud incidents, fixes, diagnostic tools, and runbooks. Set customer-hosted response windows in the support agreement. |
+| **Bank workflow and operations teams** | Own loan exceptions, policy, approvals, and payment reconciliation. Bank site operators own local identity, infrastructure, connector credentials, Temporal persistence, backups, restores, and upgrades. |
+| **Kaigentic** | Owns cloud Dx operations and application-data recovery. Temporal Cloud operates the orchestration service. Kaigentic coordinates service incidents and owns Dx fixes, deployment tooling, and local recovery runbooks. Set bank-hosted support response windows by contract. |
 | **Air-gapped escalation** | Bank operators run local health checks and collect a redacted bundle containing versions, correlation IDs, error codes, and aggregate metrics. Inspect the bundle before approved transfer. Kaigentic reproduces issues on the matching version and sends signed fixes or steps for bank operators to apply. |
 
 ### Health and recovery
@@ -123,9 +130,9 @@ Use OpenTelemetry for metrics, logs, and traces in the local backend. Propagate 
 
 | Signal | How we use it |
 |---|---|
-| Start-to-first-step latency and Temporal schedule-to-start latency | Track p95 and page on sustained queue growth with a breach of the pilot target. Break down by worker queue to distinguish insufficient capacity from a provider failure. |
+| Start-to-first-step and Temporal schedule-to-start latency | Pilot target of p95 under 30 seconds from case intake to the first Dx step. Page if the target is breached for 15 minutes with growing queues. Compare worker queue delay with connector latency to locate the bottleneck. |
 | Aged human tasks, late callback rate, and connector retry exhaustion | Compare task age to bank-configured deadlines. Escalate loan exceptions to the bank. Page the platform team when a shared dependency drives a sustained increase across cases. |
 | Decision audit failures and oldest undelivered event | Page on a persistent failure to persist a decision or forward queued actions. Run a synthetic start, wait, approval, and audit read in each deployment. |
-| Restore and payment reconciliation | Drill before onboarding and quarterly. Kaigentic runs cloud drills and supports bank-led drills. Restore Temporal, application data, and evidence, then check references and reconcile external writes before reopening intake. Agree recovery objectives and alert thresholds in the pilot. |
+| Restore and payment reconciliation | Drill before onboarding and quarterly. Kaigentic restores cloud application data and evidence and coordinates Temporal recovery with the service provider. Bank operators restore the on-site stack. Verify audit references and reconcile external payments before reopening intake. Set recovery objectives in the pilot. |
 
-**AI use.** I used Codex to organize requirements, explore trade-offs, draft the proposal, and verify source references and diagrams.
+**AI use.** I used Codex to organize requirements, explore trade-offs, draft and revise the proposal, and verify sources and diagrams.
