@@ -32,7 +32,7 @@ flowchart LR
 | **PostgreSQL and object storage** | PostgreSQL owns releases, case intake, tasks and event receipts, the delivery outbox, payment attempts, and the audit index. Object storage owns encrypted documents and retained evidence and decision records. Workflow histories carry opaque references and minimal routing facts. |
 | **Local dependencies** | Use approved identity, secrets, keys, object storage, model inference, and telemetry services. The model adapter accepts explicit evidence and returns a schema-checked draft with evidence references. The agent has no direct write access to bank systems. |
 
-**Sizing and trade-offs.** Assume 10 cloud banks, 10,000 starts per day, and 100,000 open cases. Load-test bursts of starts, callbacks, and timer wake-ups. Scale API and worker replicas independently, with tenant quotas and capped connector and model concurrency. A dedicated deployment provides a separate failure and trust boundary at higher operating cost. Temporal provides timers and replay. Typed branches, bounded rework, and one agent constrain authoring and simplify validation. Add retrieval when explicit evidence selection becomes insufficient. Defer a broker, MCP, and a fleet controller until a concrete need emerges.
+**Sizing assumptions.** Assume 10 cloud banks, each starting 1,000 cases per day (10,000 in total). If cases remain open for 10 days on average, roughly 100,000 are open in steady state. Most are expected to be waiting. Size API replicas for peak starts and callbacks, and worker replicas for runnable steps and timer wake-ups. Load-test these peaks, enforce tenant quotas, and cap connector and model concurrency.
 
 ### Run lifecycle and failures
 
@@ -96,6 +96,13 @@ The inbox shows **received** until the workflow records **applied**, **supersede
 **Scope across background work.** The dispatcher loads scope from the committed outbox row. Workers verify the namespace and case binding against the stored case. Both set tenant and workspace scope per database transaction and use scoped evidence access and connector credentials. Limit raw Temporal histories to authorized platform operators. Bank auditors use workspace-scoped Dx exports with logged access.
 
 **Decision evidence.** Before a decision advances the case, conditionally create its retention-locked record under a stable decision ID and update the searchable index. Capture the case, step, actor, time, outcome, reason, and applicable release, policy, model, and prompt versions. Record exact object version IDs and digests for the evidence used, including the valuation, rules result, draft the reviewer saw, and final decision. Apply the decision's retention and legal holds to the referenced versions. A retry verifies the record and repairs its index entry. Rebuild the index from locked decision records and verify their references. Separate audit writing from retention administration. Size for seven years and configure retention with each bank. [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html)
+
+### Architecture trade-offs
+
+- **Isolation.** Shared cloud lowers per-bank cost. Dedicated sites isolate failures and data at higher cost.
+- **Orchestration.** Temporal avoids custom timers and replay code. Bank sites must operate and upgrade it.
+- **Authoring flexibility.** Typed steps, bounded rework, and one underwriting agent simplify validation and audit, limiting what bank teams can configure.
+- **Infrastructure.** Outbox, explicit evidence, adapters, and version inventory reduce dependencies. Add a broker for fan-out, retrieval for evidence search, MCP for tool reuse, or fleet control for rollout coordination.
 
 ## 2. The home loan on Dx
 
