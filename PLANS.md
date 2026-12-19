@@ -52,9 +52,9 @@ The assignment explicitly evaluates **clear trade-offs, concrete mechanisms, and
 | Requirement | Where to verify it |
 |---|---|
 | F1–F2 | Proposal §1, component responsibilities and run lifecycle, pp. 1–2. |
-| F3–F4 | Proposal §2, loan stages and division of responsibilities, p. 3. |
-| N1–N2 | Proposal §1, deployment, isolation, and evidence, p. 2. Offline releases in §3, p. 4. |
-| N3 | Proposal §4, six-person team, support, health, and recovery, p. 5. |
-| D1 | One five-page submission PDF. Architecture on pp. 1–2, loan on p. 3, both deep dives on p. 4, and operations and AI disclosure on p. 5. |
+| F3–F4 | Proposal §2, loan stages and division of responsibilities, p. 4. |
+| N1–N2 | Proposal §1, lifecycle, failures, deployment, isolation, and evidence, pp. 2–3. Offline releases in §3, p. 5. |
+| N3 | Proposal §4, six-person team, support, health, and recovery, p. 6. |
+| D1 | One six-page submission PDF. Architecture on pp. 1–3, loan on p. 4, both deep dives on p. 5, and operations and AI disclosure on p. 6. |
 
-The [editable proposal](DESIGN.md) contains both Mermaid diagrams. The [submission PDF](output/pdf/Building%20Dx.pdf) contains their print layouts. Candidate experience examples are optional in the assignment. This draft uses the loan case and leaves personal examples to the candidate.
+The [editable proposal](DESIGN.md) contains Mermaid diagrams for the architecture, case start, durable wait, and loan execution. The [submission PDF](output/pdf/Building%20Dx.pdf) contains their print layouts. Candidate experience examples are optional in the assignment. This draft uses the loan case and leaves personal examples to the candidate.

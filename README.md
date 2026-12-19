@@ -6,7 +6,7 @@ Dx is a proposed workflow platform for regulated banks. Bank teams compose workf
 
 | Document | Contents |
 | --- | --- |
-| [Submission PDF](output/pdf/Building%20Dx.pdf) | The five-page architecture proposal. |
+| [Submission PDF](output/pdf/Building%20Dx.pdf) | The six-page architecture proposal. |
 | [Design source](DESIGN.md) | The editable proposal with Mermaid diagrams, architecture decisions, and source references. |
 | [Planning notes](PLANS.md) | Requirements traceability, design assumptions, and follow-up notes on evaluations and simulation. |
 

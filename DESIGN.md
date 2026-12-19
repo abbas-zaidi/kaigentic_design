@@ -36,11 +36,55 @@ flowchart LR
 
 ### Run lifecycle and failures
 
-A publish creates an immutable graph with its rules, prompt, model revision, and connector contracts. In one transaction, pin the active release, create the case under a unique workspace-scoped intake key, and enqueue its start. Dispatch with a stable Workflow ID, Use Existing for open runs, and Reject Duplicate for closed runs within Temporal retention. Keep the intake key and start status in PostgreSQL beyond that window. The first Activity records the start. Route unresolved start commands to reconciliation before the retention window expires. Fetch the pinned graph through an Activity so replay uses the recorded result. [Temporal Workflow IDs](https://docs.temporal.io/workflow-execution/workflowid-runid)
+#### Start a case
 
-Register a task or provider request under a unique wait ID before exposing it or calling the provider. The API authorizes the actor or callback against that record and commits a receipt and outbox entry together. The dispatcher sends a Temporal Signal with the same event ID on every retry. Duplicate submissions return the original receipt. The workflow applies one valid event per wait and records the outcome through an Activity. Inbox receipts move from received to applied, superseded, or expired. Closing a wait and accepting new receipts lock the same PostgreSQL row. Late submissions get the closed wait's disposition, and the dispatcher resolves pending receipts against the recorded disposition if the workflow has closed. [Temporal message passing](https://docs.temporal.io/encyclopedia/workflow-message-passing)
+Publishing fixes the graph, rules, prompt, model revision, and connector contracts in an immutable release.
 
-Use Temporal timers for reminders and deadlines. Give each Activity a timeout and set retries per operation. Retry safe reads and idempotent writes under the same operation key. For disbursement, persist the operation reference before sending it to core banking and allow one submit per authorization. Retry status lookups separately. A timeout or crash after authorization sends the case to reconciliation. [Temporal Activity definitions](https://docs.temporal.io/activity-definition)
+```mermaid
+flowchart LR
+    API["Dx API<br/>Receive intake"] --> DB["PostgreSQL<br/>Create case, pin release,<br/>enqueue start<br/>(one transaction)"]
+    DB --> Dispatch["Dispatcher<br/>Start with stable<br/>Workflow ID"]
+    Dispatch --> T["Temporal Workflow<br/>First Activity records<br/>start and loads graph"]
+    T --> Run["Interpreter<br/>Execute steps, wait,<br/>advance to completion"]
+```
+
+Retain the unique workspace-scoped intake key and start status in PostgreSQL beyond Temporal retention. Temporal uses the recorded graph on replay. Set Use Existing for open runs and Reject Duplicate for retained closed runs. [Temporal Workflow IDs](https://docs.temporal.io/workflow-execution/workflowid-runid)
+
+#### Wait for an approval or external result
+
+Register the wait ID before exposing the approval task or calling a provider. A valuation callback follows the same path as an approval.
+
+```mermaid
+sequenceDiagram
+    participant T as Temporal and worker
+    participant P as PostgreSQL
+    participant D as Dx API and dispatcher
+    participant H as Underwriter or provider
+    T->>P: Register task or request via Activity (wait ID)
+    Note over T,H: Durable wait with reminder and deadline timers
+    alt First valid event wins
+        H->>D: Submit approval or result
+        D->>P: Authorize and commit receipt + outbox
+        D-->>H: Received (event ID)
+        D->>T: Signal with wait ID and event ID
+        T->>P: Record applied receipt and close wait via Activity
+    else Deadline wins or no response
+        T->>P: Expire wait and escalate via Activity
+    end
+```
+
+The inbox shows **received** until the workflow records **applied**, **superseded**, or **expired**. Receipt insertion and wait closure lock the same PostgreSQL row. [Temporal message passing](https://docs.temporal.io/encyclopedia/workflow-message-passing)
+
+#### Recover from failures
+
+| Failure | Recovery |
+|---|---|
+| Start or Signal delivery interrupted | The outbox retries with the same Workflow or event ID. Reconcile unresolved starts before Temporal retention expires. |
+| Duplicate or late callback | Return the original receipt for duplicate event IDs. Use the stored winning event or expiry to resolve pending and late receipts, even after the workflow closes. |
+| Activity failure or worker crash | Set timeouts and bounded retries per operation. Retry safe reads and idempotent writes with the same operation key. |
+| Disbursement timeout or crash after authorization | Persist the operation reference before the call and allow one submit per authorization. Retry status lookups separately and reconcile before a fresh authorization. |
+
+[Temporal Activity definitions](https://docs.temporal.io/activity-definition)
 
 ### Deployment, isolation, and evidence
 
